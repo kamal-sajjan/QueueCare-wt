@@ -3,27 +3,48 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import mysql from 'mysql2/promise';
+import { getDbConfig } from '../config/db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 const dbDir = path.resolve(__dirname, '../../../db');
 
+function stripDbDirectives(sql) {
+  return sql
+    .replace(/CREATE\s+DATABASE\s+IF\s+NOT\s+EXISTS\s+`?cueuecare`?[^;]*;/gi, '')
+    .replace(/USE\s+`?cueuecare`?\s*;/gi, '');
+}
+
 async function initDb() {
   let connection;
   try {
+    const dbConfig = getDbConfig();
+    const dbName = dbConfig.database;
+
     connection = await mysql.createConnection({
-      host: process.env.DB_HOST || 'localhost',
-      port: Number(process.env.DB_PORT || 3306),
-      user: process.env.DB_USER || 'root',
-      password: process.env.DB_PASSWORD ?? '',
+      host: dbConfig.host,
+      port: dbConfig.port,
+      user: dbConfig.user,
+      password: dbConfig.password,
       multipleStatements: true
     });
 
-    const schemaSql = await fs.readFile(path.join(dbDir, 'schema.sql'), 'utf8');
-    await connection.query(schemaSql);
+    try {
+      await connection.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+      );
+    } catch (err) {
+      if (err.code !== 'ER_DBACCESS_DENIED_ERROR' && err.code !== 'ER_ACCESS_DENIED_ERROR') {
+        throw err;
+      }
+    }
 
-    const dbName = process.env.DB_NAME || 'cueuecare';
     await connection.changeUser({ database: dbName });
+
+    const schemaSql = stripDbDirectives(
+      await fs.readFile(path.join(dbDir, 'schema.sql'), 'utf8')
+    );
+    await connection.query(schemaSql);
 
     // Upgrade older schemas safely if admins.role or nullable password_hash is missing
     const [roleColumns] = await connection.execute(
@@ -43,7 +64,9 @@ async function initDb() {
       'ALTER TABLE admins MODIFY COLUMN password_hash VARCHAR(255) NULL'
     );
 
-    const seedSql = await fs.readFile(path.join(dbDir, 'seed.sql'), 'utf8');
+    const seedSql = stripDbDirectives(
+      await fs.readFile(path.join(dbDir, 'seed.sql'), 'utf8')
+    );
     await connection.query(seedSql);
 
     console.log(`Database "${dbName}" initialized and seeded successfully.`);
