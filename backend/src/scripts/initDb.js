@@ -64,12 +64,23 @@ async function initDb() {
       'ALTER TABLE admins MODIFY COLUMN password_hash VARCHAR(255) NULL'
     );
 
-    const seedSql = stripDbDirectives(
-      await fs.readFile(path.join(dbDir, 'seed.sql'), 'utf8')
-    );
-    await connection.query(seedSql);
+    const ifEmptyOnly = process.argv.includes('--if-empty');
+    let shouldSeed = true;
 
-    console.log(`Database "${dbName}" initialized and seeded successfully.`);
+    if (ifEmptyOnly) {
+      const [rows] = await connection.query('SELECT COUNT(*) AS count FROM admins');
+      shouldSeed = Number(rows[0]?.count || 0) === 0;
+    }
+
+    if (shouldSeed) {
+      const seedSql = stripDbDirectives(
+        await fs.readFile(path.join(dbDir, 'seed.sql'), 'utf8')
+      );
+      await connection.query(seedSql);
+      console.log(`Database "${dbName}" initialized and seeded successfully.`);
+    } else {
+      console.log(`Database "${dbName}" schema verified (seed skipped; data already exists).`);
+    }
   } catch (error) {
     console.error(
       'Database initialization failed:',
